@@ -32,6 +32,11 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   await B.evaluate(async id => { const S = window.__EM.S; delete S.expenses[id]; const k = 'expenses__' + id; S.__m[k] = Date.now(); S.__dirty[k] = 1; window.__EM.persist(); window.__EM.fire('expenses'); await EMSync.syncNow() }, delId);
   await sleep(500); await A.evaluate(() => EMSync.syncNow()); await sleep(800);
   console.log('A after B deleted 111:', await amounts(A));
+  // delete then undo (with a sync in between, the worst case) must bring the expense back on every device
+  await A.evaluate(async () => { const id = Object.entries(window.__EM.S.expenses).find(([, e]) => e.amount === 333)[0]; const keep = JSON.parse(JSON.stringify(window.__EM.S.expenses[id]));
+    await db.collection('expenses').doc(id).delete(); await EMSync.syncNow(); await new Promise(r => setTimeout(r, 300)); await db.collection('expenses').doc(id).set(keep); await EMSync.syncNow() });
+  await sleep(500); await B.evaluate(() => EMSync.syncNow()); await sleep(800);
+  console.log('undo survives sync:', (await amounts(A)).includes('333') && (await amounts(B)).includes('333'));
   // cloud is encrypted
   const dump = JSON.stringify(await (await fetch('http://localhost:8790/__dump')).json());
   console.log('plaintext in cloud?', /333|222|groceries|fun|car|amount|"name"/.test(dump.replace(/"(stringValue|integerValue)":"[^"]*"/g, '""').replace(/__[a-z0-9]+/g, '')));

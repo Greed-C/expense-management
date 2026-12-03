@@ -103,7 +103,7 @@ const seedEmpty = () => ({ expenses: {}, income: {}, settings: {}, recurring: {}
       R.wheelTot = Math.abs(w.tot - (s.OUT + s.INV)) < 1e-6;
       R.leftFormula = Math.abs(s.LEFT - (s.CARRY + s.IN - s.OUT - s.INV)) < 1e-6;
       let sumOut = 0; for (let k = 1; k <= 12; k++) sumOut += monthStats(y, k).OUT;
-      R.yearOut = Math.abs(sumOut - EXP.filter(e => e.date && e.date.startsWith(y + '-') && !isSave(e)).reduce((a, e) => a + (+e.amount || 0), 0)) < 1e-6;
+      R.yearOut = Math.abs(sumOut - EXP.filter(e => e.date && bdOf(e).startsWith(y + '-') && !isSave(e)).reduce((a, e) => a + (+e.amount || 0), 0)) < 1e-6;
       R.janCarry = carryInto(y + 1, 1) === 0;
       R.nextCarry = m === 12 || Math.abs(carryInto(y, m + 1) - Math.max(0, s.LEFT)) < 1e-6 || Math.abs(carryInto(y, m + 1) - s.LEFT) < 1e-6;
       return R;

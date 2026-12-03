@@ -46,7 +46,23 @@ fs.writeFileSync(F1, xlsx([
 ]));
 const F2 = path.join(dir, 'other.xlsx'); fs.writeFileSync(F2, xlsx([['שם', 'טלפון'], ['בדיקה', '000']], { prefix: '' })); // an unrelated sheet
 const F3 = path.join(dir, 'broken.xlsx'); fs.writeFileSync(F3, 'this is not a zip file');
+const F5 = path.join(dir, 'next-bill.xlsx'); // next month: the same instalment purchase, payment 3 of 5 (new) and payment 2 of 5 again (already added)
+fs.writeFileSync(F5, xlsx([['כרטיס בדיקה - 0000', null, null, null, null, null, null, '₪ 120.00'], ['', null, null, null, null, null, null, 'לחיוב ב-10.05'], HEAD,
+  ['09.03.26', 'חנות בדיקה', 300, '₪', 60, '₪', '120', 'תשלום 3 מתוך 5'], ['09.03.26', 'חנות בדיקה', 300, '₪', 60, '₪', '114', 'תשלום 2 מתוך 5'],
+  [null, 'סה"כ לחיוב החודש בכרטיס בש"ח', null, null, 120, '₪']]));
 (async () => { const b = await chromium.launch(); const R = []; const ok = (n, c, i = '') => R.push((c ? 'PASS ' : 'FAIL ') + n + (i ? ' — ' + i : ''));
+  { // PDFs that store each letter on its own (often twice): letters are joined back into words, numbers keep their columns
+    const p = await b.newPage(); await p.goto('http://localhost:8765/'); await sleep(300);
+    const w = await p.evaluate(() => { const it = (s, x, w, y) => ({ str: s, width: w, transform: [1, 0, 0, 1, x, y] }); const I = [];
+      // "נע-קניה" right-to-left, letters doubled, plus a separate word "בדיקה" and two numbers in their own columns
+      [['ה', 438.1, 5.7], ['י', 443.5, 2.5], ['נ', 445.9, 3.9], ['ק', 449.5, 5.7], ['נ -', 454.9, 12.3], ['ע', 457.9, 5.5]].forEach(([s, x, w]) => { I.push(it(s, x, w, 497)); I.push(it(s, x + 0.6, w, 497)) });
+      [['ה', 400, 5], ['ק', 405, 5], ['י', 410, 2.5], ['ד', 412.5, 5], ['ב', 417.5, 5]].forEach(([s, x, w]) => I.push(it(s, x, w, 497)));
+      I.push(it('111.11', 203.3, 26.8, 497), it('2,222.22', 236.9, 38.8, 497), it('04/11/2026', 474.1, 46, 497));
+      return EMStatement.rows(I)[0].w.map(x => x.s) });
+    ok('letter-by-letter PDF: words rebuilt right-to-left, numbers apart', JSON.stringify(w) === JSON.stringify(['04/11/2026', 'נע-קניה', 'בדיקה', '2,222.22', '111.11']), JSON.stringify(w));
+    const n = await p.evaluate(() => { const it = (s, x, w) => ({ str: s, width: w, transform: [1, 0, 0, 1, x, 500] }); return EMStatement.rows([it('שופרסל דיל', 300, 60), it('120.50', 100, 30), it('05/03/26', 400, 40)])[0].w.map(x => x.s) });
+    ok('normal PDF words pass through unchanged', JSON.stringify(n) === JSON.stringify(['05/03/26', 'שופרסל דיל', '120.50']), JSON.stringify(n));
+    await p.close() }
   for (const [dn, dv] of [['Android', devices['Pixel 7']], ['iPhoneSE', devices['iPhone SE']], ['PC', { viewport: { width: 1366, height: 820 } }]]) {
     for (const lang of ['he', 'en']) {
       const N = `${dn} ${lang}`;
@@ -84,6 +100,10 @@ const F3 = path.join(dir, 'broken.xlsx'); fs.writeFileSync(F3, 'this is not a zi
       const d = await p.evaluate(() => ({ dups: document.querySelectorAll('.impdup').length, on: document.querySelectorAll('.improw.on').length, dis: document.getElementById('impSave').disabled, learned: IMP.items[3].cat }));
       ok(N + ' re-import: nothing ticked, all marked', d.on === 0 && d.dis && d.dups >= 8, JSON.stringify(d)); ok(N + ' re-import uses learned category', d.learned === 'shopping');
       await p.click('#impCancel'); await sleep(150);
+      { const [fc5] = await Promise.all([p.waitForEvent('filechooser'), p.click('[data-imp="settings"]')]); await fc5.setFiles(F5); await p.waitForSelector('.improw', { timeout: 20000 });
+        const r5 = await p.evaluate(() => IMP.items.map(x => ({ note: x.note, dup: !!x.dup, on: !!x.on })));
+        ok(N + ' instalment payment 3 is new, payment 2 again is "already added"', r5.length === 2 && !r5[0].dup && r5[0].on && r5[1].dup && !r5[1].on, JSON.stringify(r5));
+        await p.click('#impCancel'); await sleep(150) }
       for (const [f, what] of [[F2, 'unrelated sheet'], [F3, 'broken file']]) {
         const [fc3] = await Promise.all([p.waitForEvent('filechooser'), p.click('[data-imp="settings"]')]); await fc3.setFiles(f); await sleep(1200);
         const r = await p.evaluate(() => ({ rows: document.querySelectorAll('.improw').length, txt: document.getElementById('impBody').innerText, save: !document.getElementById('impSave').classList.contains('hidden'), n: RAW.length }));

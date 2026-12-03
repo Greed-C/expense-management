@@ -1098,8 +1098,34 @@ document.getElementById('c_name').addEventListener('input',drawCatEditor);
     for (const [re, c] of SECTOR) if (re.test(sector || '')) return { cat: c, why: 'sector' };
     return { cat: 'other', why: 'none' };
   }
+  // Some bank PDFs (Otsar Ha-Hayal "PDF מורחב", Dec 2026) store every letter on its own, often twice (bold).
+  // Only for such pages: drop the doubles and join letters back into words. Normal pages pass through untouched.
+  const HEB = /[֐-׿]/;
+  function joinLetters(items) {
+    const I = items.filter(i => i.str && i.str.trim()); if (!I.length) return items;
+    if (I.filter(i => i.str.trim().length === 1).length / I.length < 0.6) return items;
+    // every item -> one box per character (Hebrew items laid out right-to-left inside their width), doubles dropped
+    const G = [];
+    for (const i of I) { const s = [...i.str], x = i.transform[4], y = i.transform[5], w = i.width || 0, cw = s.length ? w / s.length : 0, rtl = HEB.test(i.str);
+      s.forEach((ch, k) => { if (!ch.trim()) return; const a = rtl ? x + w - (k + 1) * cw : x + k * cw, c = a + cw / 2;
+        if (G.some(g => g.s === ch && Math.abs(g.c - c) < 1.6 && Math.abs(g.y - y) < 1.6)) return; G.push({ s: ch, a, b: a + cw, c, y }) }) }
+    G.sort((p, q) => q.y - p.y || p.c - q.c); const L = [];
+    for (const g of G) { const row = L.find(r => Math.abs(r.y - g.y) < 2); if (row) row.g.push(g); else L.push({ y: g.y, g: [g] }) }
+    const out = [];
+    for (const row of L) {
+      row.g.sort((p, q) => p.c - q.c); let word = [], end = -1e9;
+      const flush = () => { if (!word.length) return; const x0 = Math.min(...word.map(g => g.a)), x1 = Math.max(...word.map(g => g.b)); let s;
+        if (HEB.test(word.map(g => g.s).join(''))) s = word.slice().reverse().map(g => g.s).join('').replace(/[\d.,\/:]+/g, m => /\d/.test(m) ? [...m].reverse().join('') : m); // read right-to-left, numbers stay left-to-right
+        else s = word.map(g => g.s).join('');
+        out.push({ str: s, width: x1 - x0, transform: [1, 0, 0, 1, x0, row.y] }); word = [] };
+      for (const g of row.g) { if (word.length && g.a - end > 1.2) flush(); word.push(g); end = word.length > 1 ? Math.max(end, g.b) : g.b }
+      flush();
+    }
+    return out;
+  }
   // group items of one page into rows by y
   function rows(items) {
+    items = joinLetters(items);
     const W = items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str.trim(), x: i.transform[4], r: i.transform[4] + i.width, y: i.transform[5] }));
     W.sort((a, b) => b.y - a.y || b.r - a.r); const R = [];
     for (const w of W) { const row = R.find(r => Math.abs(r.y - w.y) < 3); if (row) row.w.push(w); else R.push({ y: w.y, w: [w] }) }
@@ -1173,7 +1199,8 @@ document.getElementById('c_name').addEventListener('input',drawCatEditor);
       const cr = amt('cr'), db = amt('db'); if (!cr && !db) continue;
       const bw = C.bal ? dr.w.find(w => near(w.r, C.bal) && MONEY.test(w.s)) : null; const bal = bw ? num(bw.s) : null;
       const side = cr ? 'cr' : 'db', v = cr || db; let rule = null;
-      for (const [re, sd, res] of BANK) if ((sd === 'any' || sd === side) && re.test(desc)) { rule = res; break }
+      const key = desc.replace(/[׳'`´]/g, '"').replace(/״/g, '"'), keyNS = key.replace(/\s+/g, ''); // tolerate missing spaces and ׳/״ marks
+      for (const [re, sd, res] of BANK) if ((sd === 'any' || sd === side) && (re.test(key) || new RegExp(re.source.replace(/ /g, ''), re.flags).test(keyNS))) { rule = res; break }
       if (!rule) rule = side === 'cr' ? (v >= 1000 ? { kind: 'inc', type: 'salary', name: () => 'משכורת', on: true } : { kind: 'inc', type: 'other', name: () => 'הכנסה', on: false, ask: true })
         : { kind: 'exp', cat: null, name: d => d, method: 'transfer', on: false, ask: true };
       const o = { date, desc, amount: v, charged: v, discount: 0, side, kind: rule.kind, why: rule.why || '', on: !!rule.on, ask: !!rule.ask, cardbill: !!rule.cardbill, note: '', bal, net: cr - db };
@@ -1274,7 +1301,7 @@ document.getElementById('c_name').addEventListener('input',drawCatEditor);
     return { kind: 'card', items, pages: sheets.length, tables, total, cardDay };
   }
   const isZip = d => d && d.length > 4 && d[0] === 0x50 && d[1] === 0x4b && d[2] === 3 && d[3] === 4;
-  const api = { readStatement, parsePage, categorize, readXlsx, isZip };
+  const api = { readStatement, parsePage, categorize, readXlsx, isZip, rows };
   if (typeof module !== 'undefined') module.exports = api; else root.EMStatement = api;
 })(this);
 
@@ -1282,12 +1309,15 @@ let IMP=null;
 async function loadPdfjs(){if(window.__pdfjs)return window.__pdfjs;const m=await import(new URL('pdfjs.js',location.href).href);m.GlobalWorkerOptions.workerSrc=new URL('pdfjs.worker.js',location.href).href;return window.__pdfjs=m}
 function impOpen(html){document.getElementById('impTitle').textContent='📄 '+t('impTitle');document.getElementById('impCancel').textContent=t('cancel');document.getElementById('impBody').innerHTML=html;document.getElementById('impSave').classList.add('hidden');document.getElementById('impbg').classList.add('open')}
 function closeImp(){document.getElementById('impbg').classList.remove('open');IMP=null}
+// instalments share the purchase date and amount: "payment 2 of 10" is only a duplicate of another "payment 2" (or, without a note, of payment 1)
+const instNo=s=>{const m=String(s||'').match(/תשלום\s*(\d+)\s*מתוך\s*(\d+)/);return m?+m[1]:0};
+const sameInst=(a,b)=>{const k=instNo(a);if(!k)return true;const j=instNo(b);return j?j===k:k===1};
 async function impRead(file){
   impOpen(`<div class="empty">${t('impReading')}</div>`);
   try{const buf=new Uint8Array(await file.arrayBuffer());const xl=EMStatement.isZip(buf);const r=xl?await EMStatement.readXlsx(buf,SET.learn||{}):await EMStatement.readStatement(await loadPdfjs(),buf,SET.learn||{});
     const bank=r.kind==='bank';
     const items=r.items.map(x=>{const kind=x.kind||'exp';const m=Object.assign({},x,{kind,method:x.method||'card'});
-      m.dup=kind==='inc'?INC.some(e=>e.date===x.date&&Math.abs((+e.amount||0)-x.amount)<0.005):kind==='exp'?EXP.some(e=>!e.virtual&&e.date===x.date&&Math.abs((+e.amount||0)-x.amount)<0.005):false;
+      m.dup=kind==='inc'?INC.some(e=>e.date===x.date&&Math.abs((+e.amount||0)-x.amount)<0.005):kind==='exp'?EXP.some(e=>!e.virtual&&e.date===x.date&&Math.abs((+e.amount||0)-x.amount)<0.005&&sameInst(x.note,e.note)):false;
       m.sug=x.cat;m.on=kind!=='skip'&&!m.dup&&!x.refund&&x.amount>0&&(x.on!==undefined?!!x.on:true);return m});
     if(bank&&r.opening){const before=[...EXP,...INC].some(e=>!e.virtual&&e.date&&e.date<r.start);const neg=r.opening<0;const dup=INC.some(e=>e.name==='יתרת פתיחה'&&e.date===r.start)||EXP.some(e=>e.name==='יתרת פתיחה'&&e.date===r.start);
       items.unshift({date:r.start,name:'יתרת פתיחה',desc:'',amount:Math.abs(r.opening),charged:Math.abs(r.opening),discount:0,kind:neg?'exp':'inc',type:'other',cat:'other',method:'transfer',opening:true,dup,on:!before&&!dup,note:''})}
@@ -1304,7 +1334,7 @@ function drawImp(){
   if(IMP.bank){const nIn=I.filter(x=>x.kind==='inc').length,nEx=I.filter(x=>x.kind==='exp').length,nSk=I.filter(x=>x.kind==='skip').length;
     head=`<div class="impsum"><b>${t('impFoundB').replace('{n}',I.length)}</b><span>${(nSk?t('impSplit'):t('impSplit2')).replace('{i}',nIn).replace('{e}',nEx).replace('{s}',nSk)}</span></div><div class="impsel"><span>${t('impSelIn')} <b style="color:var(--inc)">+${ils2(sIn)}</b></span><span>${t('impSelOut')} <b style="color:var(--inv)">−${ils2(sOut)}</b></span></div>${(()=>{if(!IMP.end)return '';const T=IMP.end.date;
       const after=Math.round((appBalanceAt(T)+sel.filter(x=>x.date<=T).reduce((a,x)=>a+(x.kind==='inc'?1:-1)*x.amount,0))*100)/100;const diff=Math.round((after-IMP.end.bal)*100)/100;const ok=Math.abs(diff)<0.01;
-      return `<div class="impbal ${ok?'ok':'bad'}"><div>${t('impBalAfter').replace('{d}',(+T.slice(8,10))+'/'+(+T.slice(5,7))+'/'+T.slice(0,4))} <b>${ils2(after)}</b> · ${t('impBalBank')} <b>${ils2(IMP.end.bal)}</b></div><div class="impbal2">${ok?t('impBalOk'):(diff>0?t('impBalHigh'):t('impBalLow')).replace('{a}',ils2(Math.abs(diff)))}</div></div>`})()}
+      return `<div class="impbal ${ok?'ok':'bad'}"><div>${t('impBalAfter').replace('{d}',dmy(T))} <b>${ils2(after)}</b> · ${t('impBalBank')} <b>${ils2(IMP.end.bal)}</b></div><div class="impbal2">${ok?t('impBalOk'):(diff>0?t('impBalHigh'):t('impBalLow')).replace('{a}',ils2(Math.abs(diff)))}</div></div>`})()}
     <div class="impquick"><button type="button" class="chipbtn" data-iq="out">${t('impTickOut')}</button><button type="button" class="chipbtn" data-iq="in">${t('impTickIn')}</button></div>`}
   else{const charged=I.reduce((a,x)=>a+x.charged,0);const ok=IMP.total==null||Math.abs(IMP.total-charged)<0.01;
     head=`<div class="impsum"><b>${t('impFound').replace('{n}',I.length)}</b><span class="${ok?'ok':'bad'}">${ok?t('impTotalOk'):t('impTotalBad').replace('{a}',ils2(charged)).replace('{b}',ils2(IMP.total))}</span></div>`}
